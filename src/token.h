@@ -1,9 +1,7 @@
-// token.h - token types, source locations and small helpers.
 #pragma once
 
 #include <string>
 
-// Where a token (or an AST node) starts in the source file.
 struct Location {
     std::string file;
     int line = 1;  
@@ -23,7 +21,6 @@ enum class TokenType {
     OP, ASSIGN,
     LPAREN, RPAREN, LBRACE, RBRACE, LBRACKET, RBRACKET,
     SEMI, COLON, COMMA,
-    // "trivia": the lexer keeps them so the highlighter can rebuild the
     // source exactly; the parser ignores them
     WHITESPACE, LINE_COMMENT, BLOCK_COMMENT,
     // special
