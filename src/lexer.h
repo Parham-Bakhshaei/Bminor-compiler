@@ -32,7 +32,7 @@ private:
     Token scanBlockComment(size_t startPos, const Location& start);
     Token scanOperator(size_t startPos, const Location& start);
 
-    void report(const Location& loc, const std::string& message);
+    void report(const Location& loc, const std::string& message, int length = 1);
 
     std::string src_;
     std::string file_;

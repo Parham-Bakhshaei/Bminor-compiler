@@ -24,8 +24,8 @@ char Lexer::advance() {
     return c;
 }
 
-void Lexer::report(const Location& loc, const std::string& message) {
-    errors_.push_back({"lexical", loc, message});
+void Lexer::report(const Location& loc, const std::string& message, int length) {
+    errors_.push_back({"lexical", loc, message, "error", length});
 }
 
 Token Lexer::make(TokenType type, size_t startPos, const Location& start) const {
@@ -89,7 +89,7 @@ Token Lexer::scanString(size_t startPos, const Location& start) {
         if (c == '\\' && !atEnd() && peek() != '\n') advance();
     }
     if (!closed) {
-        report(start, "unterminated string literal");
+        report(start, "unterminated string literal", static_cast<int>(pos_ - startPos));
         return make(TokenType::INVALID, startPos, start);
     }
     return make(TokenType::STRING_LIT, startPos, start);
@@ -100,7 +100,7 @@ Token Lexer::scanChar(size_t startPos, const Location& start) {
 
     if (peek() == '\'') {
         advance();
-        report(start, "empty character literal");
+        report(start, "empty character literal", static_cast<int>(pos_ - startPos));
         return make(TokenType::INVALID, startPos, start);
     }
 
@@ -114,7 +114,7 @@ Token Lexer::scanChar(size_t startPos, const Location& start) {
         }
     }
     if (!closed) {
-        report(start, "malformed or unterminated character literal");
+        report(start, "malformed or unterminated character literal", static_cast<int>(pos_ - startPos));
         return make(TokenType::INVALID, startPos, start);
     }
     return make(TokenType::CHAR_LIT, startPos, start);
@@ -136,7 +136,7 @@ Token Lexer::scanBlockComment(size_t startPos, const Location& start) {
         }
         advance();
     }
-    report(start, "unterminated block comment");
+    report(start, "unterminated block comment", static_cast<int>(pos_ - startPos));
     return make(TokenType::INVALID, startPos, start);
 }
 
@@ -186,6 +186,6 @@ Token Lexer::scanOperator(size_t startPos, const Location& start) {
 
     while (!atEnd() && (static_cast<unsigned char>(peek()) & 0xC0) == 0x80) advance();
     Token bad = make(TokenType::INVALID, startPos, start);
-    report(start, "invalid character '" + bad.lexeme + "'");
+    report(start, "invalid character '" + bad.lexeme + "'", static_cast<int>(bad.lexeme.size()));
     return bad;
 }

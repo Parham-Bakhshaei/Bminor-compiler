@@ -1,5 +1,7 @@
 #include "parser.h"
 
+#include <algorithm>
+
 namespace {
 std::string found(const Token& token) {
     if (token.type == TokenType::END_OF_FILE) return "end of file";
@@ -70,7 +72,7 @@ const Token& Parser::expect(TokenType type, const std::string& what) {
 
 void Parser::errorAt(const Token& token, const std::string& message) {
     if (pos_ == syncPos_) return;
-    errors_.push_back({"syntax", token.loc, message});
+    errors_.push_back({"syntax", token.loc, message, "error", std::max(1, static_cast<int>(token.lexeme.size()))});
 }
 
 void Parser::fail(const Token& token, const std::string& message) {
