@@ -1,5 +1,6 @@
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <sstream>
 #include <string>
 
@@ -7,6 +8,7 @@
 #include "highlighter.h"
 #include "lexer.h"
 #include "parser.h"
+#include "semantic.h"
 
 namespace {
 
@@ -35,6 +37,11 @@ void usage() {
         "usage: bminor [options] <file.bminor>\n"
         "  --tokens            print the token stream\n"
         "  --ast               print the syntax tree\n"
+        "  --check             run semantic analysis\n"
+        "  --symbols           print the hierarchical symbol table\n"
+        "  --complete=LINE:COL list visible completion candidates\n"
+        "  --hover=LINE:COL   show symbol information at a position\n"
+        "  --diagnostics=json emit structured diagnostics\n"
         "  --highlight=ansi    colored source for the terminal (default)\n"
         "  --highlight=html    standalone HTML page\n"
         "  --highlight=plain   the source without colors\n"
@@ -52,11 +59,13 @@ void printTokens(const std::vector<Token>& tokens, std::ostream& out) {
 }  
 
 int main(int argc, char** argv) {
-    enum class Mode { Tokens, Ast, Highlight };
+    enum class Mode { Tokens, Ast, Highlight, Check, Symbols, Complete, Hover };
     Mode mode = Mode::Highlight;
     Format format = Format::Ansi;
     std::string path;
     std::string outputPath;
+    std::string position;
+    bool jsonDiagnostics = false;
 
     for (int i = 1; i < argc; i++) {
         std::string arg = argv[i];
@@ -64,6 +73,18 @@ int main(int argc, char** argv) {
             mode = Mode::Tokens;
         } else if (arg == "--ast") {
             mode = Mode::Ast;
+        } else if (arg == "--check") {
+            mode = Mode::Check;
+        } else if (arg == "--symbols") {
+            mode = Mode::Symbols;
+        } else if (arg.rfind("--complete=", 0) == 0) {
+            mode = Mode::Complete;
+            position = arg.substr(11);
+        } else if (arg.rfind("--hover=", 0) == 0) {
+            mode = Mode::Hover;
+            position = arg.substr(8);
+        } else if (arg == "--diagnostics=json") {
+            jsonDiagnostics = true;
         } else if (arg == "--highlight=ansi") {
             mode = Mode::Highlight;
             format = Format::Ansi;
@@ -99,19 +120,116 @@ int main(int argc, char** argv) {
     std::vector<Diagnostic> errors = lexer.errors();
 
     std::ostringstream out;
+    SemanticAnalyzer semantic;
+    NodePtr program;
     if (mode == Mode::Tokens) {
         printTokens(tokens, out);
     } else {
         Parser parser(tokens);
-        NodePtr program = parser.parseProgram();
+        program = parser.parseProgram();
         errors.insert(errors.end(), parser.errors().begin(), parser.errors().end());
-
+        semantic.analyze(*program);
+        errors.insert(errors.end(), semantic.diagnostics().begin(), semantic.diagnostics().end());
         if (mode == Mode::Ast) {
             dumpAst(*program, out);
-        } else {
+        } else if (mode == Mode::Highlight) {
             Highlighter highlighter;
             highlighter.analyze(*program);
             out << highlighter.render(tokens, format, path);
+        } else if (mode == Mode::Symbols) {
+            for (const ScopeInfo& scope : semantic.scopes()) {
+                out << "Scope " << scope.id << " " << scope.label << " parent=" << scope.parent << "\n";
+                for (const auto& entry : scope.symbols) {
+                    const SymbolInfo& symbol = entry.second;
+                    out << "  " << symbol.kind << " " << symbol.name << " : " << symbol.type
+                        << " defined=" << toString(symbol.definition)
+                        << " initialized=" << (symbol.initialized ? "true" : "false")
+                        << " used=" << (symbol.used ? "true" : "false") << "\n";
+                    if (!symbol.signature.empty()) out << "    signature=" << symbol.signature << "\n";
+                    for (const Location& reference : symbol.references)
+                        out << "    reference=" << toString(reference) << "\n";
+                }
+            }
+        } else if (mode == Mode::Complete || mode == Mode::Hover) {
+            {
+                size_t separator = position.find(':');
+                if (separator == std::string::npos) {
+                    std::cerr << "position must be LINE:COL\n";
+                    return 2;
+                }
+                int line = std::stoi(position.substr(0, separator));
+                int column = std::stoi(position.substr(separator + 1));
+                if (mode == Mode::Complete) {
+                    std::string prefix;
+                    for (const Token& token : tokens) {
+                        if (token.loc.line == line && token.loc.col < column &&
+                            token.type == TokenType::IDENT &&
+                            token.loc.col + static_cast<int>(token.lexeme.size()) >= column)
+                            prefix = token.lexeme.substr(0, static_cast<size_t>(column - token.loc.col));
+                    }
+                    std::string expectedType;
+                    int openIndex = -1;
+                    int nesting = 0;
+                    int argumentIndex = 0;
+                    for (size_t i = 0; i < tokens.size(); ++i) {
+                        const Token& token = tokens[i];
+                        if (token.loc.line > line || (token.loc.line == line && token.loc.col >= column)) break;
+                        if (token.type == TokenType::LPAREN) {
+                            if (nesting == 0) {
+                                openIndex = static_cast<int>(i);
+                                argumentIndex = 0;
+                            }
+                            ++nesting;
+                        } else if (token.type == TokenType::RPAREN && nesting > 0) {
+                            --nesting;
+                            if (nesting == 0) openIndex = -1;
+                        } else if (token.type == TokenType::COMMA && nesting == 1 && openIndex >= 0) {
+                            ++argumentIndex;
+                        }
+                    }
+                    if (openIndex > 0 && tokens[static_cast<size_t>(openIndex - 1)].type == TokenType::IDENT) {
+                        const Token& functionToken = tokens[static_cast<size_t>(openIndex - 1)];
+                        const SymbolInfo* function = semantic.lookupAt(functionToken.lexeme, line, column);
+                        if (function && function->kind == "function") {
+                            std::string parameters = function->signature.substr(1, function->signature.find(')') - 1);
+                            std::stringstream parameterStream(parameters);
+                            std::string parameter;
+                            for (int i = 0; i <= argumentIndex && std::getline(parameterStream, parameter, ','); ++i) {
+                                if (i == argumentIndex) {
+                                    size_t first = parameter.find_first_not_of(' ');
+                                    if (first != std::string::npos) expectedType = parameter.substr(first);
+                                }
+                            }
+                        }
+                    }
+                    std::map<std::string, const SymbolInfo*> candidates;
+                    for (const SymbolInfo* symbol : semantic.visibleAt(line, column)) {
+                        if (symbol->name.rfind(prefix, 0) == 0 &&
+                            (expectedType.empty() || symbol->type == expectedType))
+                            candidates[symbol->name] = symbol;
+                    }
+                    for (const auto& candidate : candidates)
+                        out << candidate.first << "\t" << candidate.second->kind << "\t" << candidate.second->type << "\n";
+                    if (prefix.empty() && expectedType.empty()) out << "integer\nboolean\nchar\nstring\n";
+                } else {
+                    const Token* selected = nullptr;
+                    for (const Token& token : tokens) {
+                        if (token.loc.line == line && token.loc.col <= column &&
+                            column < token.loc.col + static_cast<int>(token.lexeme.size())) {
+                            selected = &token;
+                            break;
+                        }
+                    }
+                    if (selected && selected->type == TokenType::IDENT) {
+                        const SymbolInfo* symbol = semantic.lookupAt(selected->lexeme, line, column);
+                        if (symbol) {
+                            out << symbol->name << "\n" << symbol->kind << "\n" << symbol->type << "\n";
+                            if (!symbol->signature.empty()) out << symbol->signature << "\n";
+                            out << toString(symbol->definition) << "\n";
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -126,8 +244,11 @@ int main(int argc, char** argv) {
         file << out.str();
     }
 
+    bool hasErrors = false;
     for (const Diagnostic& d : errors) {
-        std::cerr << formatDiagnostic(d) << "\n";
+        if (d.severity == "error") hasErrors = true;
+        if (mode != Mode::Complete && mode != Mode::Hover)
+            std::cerr << (jsonDiagnostics ? formatDiagnosticJson(d) : formatDiagnostic(d)) << "\\n";
     }
-    return errors.empty() ? 0 : 1;
+    return hasErrors && mode != Mode::Complete && mode != Mode::Hover ? 1 : 0;
 }
